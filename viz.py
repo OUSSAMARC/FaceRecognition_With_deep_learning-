@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from sklearn.metrics import roc_curve, confusion_matrix
 
 
-def show_results(results, data, monitor="auc", csv_filename="results_préliminaire.csv"):
+def show_results(results, data, monitor="bal_acc", csv_filename="results_préliminaire.csv"):
     """Tableau récapitulatif + loss / métrique val / ROC + matrices de confusion (seuil 0.5)."""
     from IPython.display import display
 

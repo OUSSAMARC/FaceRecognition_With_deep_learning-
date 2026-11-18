@@ -6,7 +6,7 @@ import time
 import pandas as pd
 import torch
 import torch.nn as nn
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, roc_auc_score
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, roc_auc_score, confusion_matrix
 
 from data_utils import prep
 
@@ -25,10 +25,17 @@ def predict(model, X, data, bs=512):
 
 def compute_metrics(y, p, thr=0.5):
     pred = (p >= thr).astype(int)
-    return {"acc": accuracy_score(y, pred),
-            "bal_acc": balanced_accuracy_score(y, pred),
-            "f1": f1_score(y, pred, zero_division=0),
-            "auc": roc_auc_score(y, p)}
+
+    tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
+
+    return {
+        "acc": accuracy_score(y, pred),
+        "bal_acc": balanced_accuracy_score(y, pred),
+        "f1": f1_score(y, pred, zero_division=0),
+        "auc": roc_auc_score(y, p),
+        "tpr": tp / (tp + fn) if (tp + fn) > 0 else 0,
+        "tnr": tn / (tn + fp) if (tn + fp) > 0 else 0,
+    }
 
 
 def ckpt_path(name, save_dir="."):
@@ -37,8 +44,8 @@ def ckpt_path(name, save_dir="."):
 
 
 def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0.05,
-                warmup=0.1, smoothing=0.0, clip=None, augment=True, class_weights=True,
-                monitor="auc", save_dir=".", save_weights=False):
+                warmup=0.1, smoothing=0.0, clip=None, augment=False, class_weights=False,
+                monitor="bal_acc", save_dir=".", save_weights=False):
     """Entraîne build() (un Wrapped), valide à chaque epoch, garde le meilleur checkpoint.
 
     - AdamW, sans weight decay sur biais / normalisations / embeddings ViT
