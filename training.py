@@ -36,7 +36,7 @@ def ckpt_path(name, save_dir="."):
     return f"{save_dir}/best_" + "".join(c if c.isalnum() else "_" for c in name) + ".pt"
 
 
-def train_model(name, build, data, lr, batch=256, epochs=15, patience=4, wd=0.05,
+def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0.05,
                 warmup=0.1, smoothing=0.0, clip=None, augment=True, class_weights=True,
                 monitor="auc", save_dir=".", save_weights=False):
     """Entraîne build() (un Wrapped), valide à chaque epoch, garde le meilleur checkpoint.
@@ -102,7 +102,7 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=4, wd=0.05
                     "state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}}
         else:
             bad += 1
-            if bad >= patience:
+            if patience and bad >= patience:
                 print(f"  early stopping (pas d'amélioration de {monitor} depuis {patience} epochs)")
                 break
 
