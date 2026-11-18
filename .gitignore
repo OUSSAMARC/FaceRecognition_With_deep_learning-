@@ -1,0 +1,36 @@
+# Environnements Python
+venv/
+.venv/
+env/
+conda-env/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Données IDEMIA confidentielles
+*.raw
+label_train.txt
+label_test.txt
+predictions.txt
+
+# Modèles entraînés
+*.pt
+*.pth
+*.ckpt
+
+# Données externes
+data/
+datasets/
+
+# Fichiers temporaires
+*.log
+*.tmp
+
+# Secrets
+.env
+.env.*
