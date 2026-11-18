@@ -34,3 +34,6 @@ datasets/
 # Secrets
 .env
 .env.*
+
+# Resultats d'expériences
+*.csv
