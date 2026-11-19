@@ -22,7 +22,7 @@ H, W, C = 56, 56, 3
 ZIP_DIR = "img_align_celeba/"
 # (gauche, haut, droite, bas) dans l'image 178x218. Calibré en alignant le visage moyen CelebA
 # sur celui de db_train.raw : carré de 112 px = exactement 2x56 (le dataset semble issu de CelebA).
-CROP_BOX = (33, 76, 145, 188)
+CROP_BOX = (33, 53, 145, 165)
 
 
 # =============================================================================

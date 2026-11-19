@@ -28,6 +28,7 @@ data/
 datasets/
 *.zip
 *.txt
+*.npy
 
 # Fichiers temporaires
 *.log
