@@ -26,6 +26,8 @@ predictions.txt
 # Données externes
 data/
 datasets/
+*.zip
+*.txt
 
 # Fichiers temporaires
 *.log
