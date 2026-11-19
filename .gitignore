@@ -28,15 +28,7 @@ data/
 datasets/
 *.zip
 *.txt
-*.npy
-
-# Fichiers temporaires
-*.log
-*.tmp
-
-# Secrets
-.env
-.env.*
 
 # Resultats d'expériences
 *.csv
+*.npy

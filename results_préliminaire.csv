@@ -1,3 +1,0 @@
-modèle,acc,bal_acc,f1,auc,tpr,tnr,best_epoch,params (M),temps (min)
-ConvNeXt-Tiny (ImageNet),0.9375,0.9451,0.9627,0.9874,0.9347,0.9554,3,27.8217,2.0578
-ViT-B/16 (ImageNet),0.939,0.9358,0.9638,0.9835,0.9402,0.9315,2,85.8002,13.2641

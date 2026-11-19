@@ -1,19 +1,10 @@
-"""Préparation des images CelebA pour enrichir le training set.
-
-Constat (appariement de db_train.raw avec CelebA, 99,9 % des images retrouvées) :
-la règle  Eyeglasses == 1 | Wearing_Hat == 1 | Mustache == 1  reproduit le label 0
-à 99,99 % sur le train. La barbe seule (No_Beard == -1) n'en fait PAS partie :
-~11 300 visages barbus sans moustache sont labellisés 1.
-
-Les images sont lues directement dans img_align_celeba.zip (178x218, alignées),
-croppées sur le visage puis réduites à 56x56 avec le même cadrage que db_train.raw.
-"""
 import io
 import time
 import zipfile
 
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
 from PIL import Image
@@ -22,7 +13,7 @@ H, W, C = 56, 56, 3
 ZIP_DIR = "img_align_celeba/"
 # (gauche, haut, droite, bas) dans l'image 178x218. Calibré en alignant le visage moyen CelebA
 # sur celui de db_train.raw : carré de 112 px = exactement 2x56 (le dataset semble issu de CelebA).
-CROP_BOX = (33, 53, 145, 165)
+CROP_BOX = (33, 76, 145, 188)
 
 
 # =============================================================================
@@ -73,7 +64,8 @@ def load_celeba_images(zip_path, filenames, crop_box=CROP_BOX, size=H, log_every
     with zipfile.ZipFile(zip_path) as zf:
         for i, fn in enumerate(filenames):
             with Image.open(io.BytesIO(zf.read(ZIP_DIR + fn))) as im:
-                out[i] = np.asarray(im.convert("RGB").crop(crop_box).resize((size, size), Image.BOX))
+                # il apparait que le crop est plus précis avec NEAREST qu'avec BILINEAR
+                out[i] = np.asarray(im.convert("RGB").crop(crop_box).resize((size, size), Image.Resampling.NEAREST))
             if log_every and (i + 1) % log_every == 0:
                 print(f"  {i + 1}/{len(filenames)} images ({time.time() - t0:.0f}s)")
     return out
@@ -128,3 +120,33 @@ def nearest_distance(X_new, X_ref, bs=4096):
         dist.append((1 - s).cpu())
         idx.append(j.cpu())
     return torch.cat(dist).numpy(), torch.cat(idx).numpy()
+
+# =============================================================================
+# Affichage des correspondances
+# =============================================================================
+def show_matches(match, X_db, X_celeba, celeba_names, set_name="train", pix_min=20, pix_max = 50, n=10, seed=0):
+    """Affiche n paires (image db, voisin CelebA) du set choisi dont l'écart pixel est > pix_min.
+
+    match        : DataFrame (colonnes set, idx, celeba, pix), sortie de la cellule de matching
+    X_db         : X_train ou X_test, selon set_name
+    X_celeba     : images CelebA 56x56 (N, 56, 56, 3), dans l'ordre de celeba_names
+    celeba_names : noms des fichiers CelebA (ex. attrs.index.to_numpy())
+    """
+    sub = match[(match.set == set_name) & (match.pix < pix_max) & (match.pix > pix_min)]
+    print(f"{set_name} : {len(sub)} correspondances avec pix > {pix_min}")
+    if len(sub) == 0:
+        return
+    sub = sub.sample(min(n, len(sub)), random_state=seed).sort_values("pix")
+    pos = pd.Index(celeba_names).get_indexer(sub.celeba)       # nom CelebA -> position dans X_celeba
+
+    fig, ax = plt.subplots(2, len(sub), figsize=(2 * len(sub), 4.6), squeeze=False)
+    for k, (r, p) in enumerate(zip(sub.itertuples(), pos)):
+        ax[0, k].imshow(X_db[r.idx])
+        ax[0, k].set_title(f"{set_name} #{r.idx}", fontsize=8)
+        ax[1, k].imshow(X_celeba[p])
+        ax[1, k].set_title(f"{r.celeba}\npix = {r.pix:.1f}", fontsize=8)
+    for a in ax.flat:
+        a.axis("off")
+    fig.suptitle(f"{set_name} : correspondances avec pix > {pix_min} (haut : db, bas : CelebA)")
+    plt.tight_layout()
+    plt.show()
