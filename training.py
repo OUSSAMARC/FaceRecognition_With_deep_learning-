@@ -68,6 +68,7 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": wd},
                              {"params": no_decay, "weight_decay": 0.0}], lr=lr)
 
+    gc.collect()                            # détruit les anciens loaders AVANT le fork des workers
     loader = make_train_loader(data, batch, augment=augment, aug_classes=aug_classes,
                                weighted_sampler=weighted_sampler,
                                seed=data.seed, num_workers=num_workers)
@@ -81,38 +82,41 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
               else torch.cuda.amp.GradScaler(enabled=data.amp))
 
     hist, best, bad, t_start = [], None, 0, time.time()
-    for ep in range(1, epochs + 1):
-        model.train()
-        t0, tot = time.time(), torch.zeros((), device=data.device)
-        for xb, yb in loader:
-            with torch.autocast(data.device.type, enabled=data.amp):
-                loss = crit(model(prep(xb, data)), yb.to(data.device, non_blocking=True))
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            if clip:
-                scaler.unscale_(opt)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
-            scaler.step(opt)
-            scaler.update()
-            sched.step()
-            tot += loss.detach()
+    try:
+        for ep in range(1, epochs + 1):
+            model.train()
+            t0, tot = time.time(), torch.zeros((), device=data.device)
+            for xb, yb in loader:
+                with torch.autocast(data.device.type, enabled=data.amp):
+                    loss = crit(model(prep(xb, data)), yb.to(data.device, non_blocking=True))
+                opt.zero_grad(set_to_none=True)
+                scaler.scale(loss).backward()
+                if clip:
+                    scaler.unscale_(opt)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+                scaler.step(opt)
+                scaler.update()
+                sched.step()
+                tot += loss.detach()
 
-        p_val = predict(model, data.Xval, data)
-        m = compute_metrics(data.y_val, p_val)
-        hist.append({"epoch": ep, "train_loss": (tot / steps).item(), **m})
-        improved = best is None or m[monitor] > best["metrics"][monitor]
-        print(f"  ep {ep:2d} | loss {hist[-1]['train_loss']:.4f} | "
-              + " ".join(f"{k} {v:.4f}" for k, v in m.items())
-              + f" | {time.time() - t0:.0f}s {'*' if improved else ''}")
-        if improved:
-            bad = 0
-            best = {"metrics": m, "p_val": p_val, "epoch": ep,
-                    "state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}}
-        else:
-            bad += 1
-            if patience and bad >= patience:
-                print(f"  early stopping (pas d'amélioration de {monitor} depuis {patience} epochs)")
-                break
+            p_val = predict(model, data.Xval, data)
+            m = compute_metrics(data.y_val, p_val)
+            hist.append({"epoch": ep, "train_loss": (tot / steps).item(), **m})
+            improved = best is None or m[monitor] > best["metrics"][monitor]
+            print(f"  ep {ep:2d} | loss {hist[-1]['train_loss']:.4f} | "
+                  + " ".join(f"{k} {v:.4f}" for k, v in m.items())
+                  + f" | {time.time() - t0:.0f}s {'*' if improved else ''}")
+            if improved:
+                bad = 0
+                best = {"metrics": m, "p_val": p_val, "epoch": ep,
+                        "state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}}
+            else:
+                bad += 1
+                if patience and bad >= patience:
+                    print(f"  early stopping (pas d'amélioration de {monitor} depuis {patience} epochs)")
+                    break
+    finally:
+        shutdown_loader(loader)             # arrête les workers, même après Ctrl+C ou une erreur
 
     # --- sauvegarde (optionnelle) des poids, puis libération RAM / VRAM ---
     state = best.pop("state")
@@ -128,6 +132,18 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
     del model, opt, sched, scaler, crit, state, decay, no_decay, p, loss, loader
     free_memory()
     return {**best, "hist": pd.DataFrame(hist), "params": n_params, "time": elapsed}
+
+
+def shutdown_loader(loader):
+    """Arrête les workers (persistants) d'un DataLoader.
+
+    Un loader arrêté ne tente plus rien dans son __del__ : s'il est hérité par les workers
+    d'un futur DataLoader (fork), il n'y provoque plus d'erreur.
+    `_iterator` / `_shutdown_workers` sont internes à PyTorch (stables, mais pas officiels).
+    """
+    it = getattr(loader, "_iterator", None)
+    if it is not None and hasattr(it, "_shutdown_workers"):
+        it._shutdown_workers()
 
 
 def free_memory():
