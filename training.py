@@ -1,4 +1,3 @@
-"""Entraînement, prédiction et métriques (CNN et ViT)."""
 import gc
 import math
 import time
@@ -8,7 +7,7 @@ import torch
 import torch.nn as nn
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, roc_auc_score, confusion_matrix
 
-from data_utils import prep
+from data_utils import prep, make_train_loader
 
 
 @torch.no_grad()
@@ -44,13 +43,15 @@ def ckpt_path(name, save_dir="."):
 
 
 def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0.05,
-                warmup=0.1, smoothing=0.0, clip=None, augment=False, class_weights=False,
-                monitor="bal_acc", save_dir=".", save_weights=False):
+                warmup=0.1, smoothing=0.0, clip=None, augment=False, aug_classes=None, class_weights=False,
+                weighted_sampler=False, num_workers=8, monitor="bal_acc", save_dir=".", save_weights=False):
     """Entraîne build() (un Wrapped), valide à chaque epoch, garde le meilleur checkpoint.
 
     - AdamW, sans weight decay sur biais / normalisations / embeddings ViT
     - warmup linéaire (fraction `warmup` des steps) puis décroissance cosine
     - mixed precision sur GPU, early stopping sur `monitor`
+    - batchs fournis par un DataLoader (num_workers processus CPU) ; augment=True -> data.train_transform
+      appliquée image par image ; weighted_sampler=True -> WeightedRandomSampler (classes équilibrées)
     - save_weights=True : meilleur checkpoint écrit sur disque (best_<nom>.pt), sinon rien n'est écrit
     - dans tous les cas, modèle et poids sont supprimés de la RAM / VRAM à la fin ;
       seuls les résultats (métriques, prédictions val, historique) sont renvoyés
@@ -67,8 +68,10 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": wd},
                              {"params": no_decay, "weight_decay": 0.0}], lr=lr)
 
-    n = len(data.Xtr)
-    steps = n // batch                      # drop_last (évite un batch de 1 avec BatchNorm)
+    loader = make_train_loader(data, batch, augment=augment, aug_classes=aug_classes,
+                               weighted_sampler=weighted_sampler,
+                               seed=data.seed, num_workers=num_workers)
+    steps = len(loader)                     # = len(Xtr) // batch (drop_last)
     total, warm = epochs * steps, max(1, int(warmup * epochs * steps))
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: (s + 1) / warm if s < warm
@@ -81,11 +84,9 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
     for ep in range(1, epochs + 1):
         model.train()
         t0, tot = time.time(), torch.zeros((), device=data.device)
-        perm = torch.randperm(n, device=data.store)
-        for s in range(steps):
-            b = perm[s * batch:(s + 1) * batch]
+        for xb, yb in loader:
             with torch.autocast(data.device.type, enabled=data.amp):
-                loss = crit(model(prep(data.Xtr[b], data, augment)), data.ytr[b].to(data.device))
+                loss = crit(model(prep(xb, data)), yb.to(data.device, non_blocking=True))
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             if clip:
@@ -124,7 +125,7 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
     elapsed = time.time() - t_start
     # toutes les références aux paramètres (modèle, optimiseur, listes de params, dernière loss)
     # doivent disparaître pour que la mémoire soit réellement rendue
-    del model, opt, sched, scaler, crit, state, decay, no_decay, p, loss
+    del model, opt, sched, scaler, crit, state, decay, no_decay, p, loss, loader
     free_memory()
     return {**best, "hist": pd.DataFrame(hist), "params": n_params, "time": elapsed}
 
