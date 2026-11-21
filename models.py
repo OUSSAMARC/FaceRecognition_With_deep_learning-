@@ -6,7 +6,7 @@ import torch.nn.functional as F
 import torchvision.models as tvm
 
 IMAGENET_STATS = ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
-
+FACENET_STATS = ([0.5] * 3, [128 / 255] * 3)
 
 class Wrapped(nn.Module):
     """Enveloppe un réseau avec sa normalisation et son redimensionnement.
@@ -182,3 +182,26 @@ class SimpleCNN(nn.Module):
             Logits.
         """
         return self.head(self.features(x))
+
+
+def facenet(n_classes=2, pretrained="vggface2", dropout_prob=0.6):
+    """Crée un InceptionResnetV1 (FaceNet) pré-entraîné, avec une nouvelle tête de classification.
+
+    Parameters
+    ----------
+    n_classes : int, default 2
+        Nombre de sorties de la nouvelle tête.
+    pretrained : {"vggface2", "casia-webface"} or None, default "vggface2"
+        Poids pré-entraînés (téléchargés au premier appel, ~110 Mo). ``None`` : initialisation aléatoire.
+    dropout_prob : float, default 0.6
+        Dropout avant la couche d'embedding.
+
+    Returns
+    -------
+    torch.nn.Module
+        Modèle qui renvoie des logits (B, n_classes). Entrée attendue : 160x160, normalisée
+        avec ``FACENET_STATS`` (à passer à ``Wrapped``).
+    """
+    from facenet_pytorch import InceptionResnetV1      # import local : models.py reste importable sans le paquet
+    return InceptionResnetV1(pretrained=pretrained, classify=True, num_classes=n_classes,
+                             dropout_prob=dropout_prob)
