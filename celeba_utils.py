@@ -13,7 +13,7 @@ H, W, C = 56, 56, 3
 ZIP_DIR = "img_align_celeba/"
 # (gauche, haut, droite, bas) dans l'image 178x218. Calibré en alignant le visage moyen CelebA
 # sur celui de db_train.raw : carré de 112 px = exactement 2x56 (le dataset semble issu de CelebA).
-CROP_BOX = (33, 76, 145, 188)
+CROP_BOX = (32, 75, 145, 188) # (33, 76, 145, 188)
 
 
 # =============================================================================
@@ -24,39 +24,38 @@ def load_celeba_attrs(path="list_attr_celeba.txt"):
     return pd.read_csv(path, sep=r"\s+", skiprows=1)
 
 
-def class0_mask(attrs):
-    """Règle classe 0 : lunettes OU chapeau OU barbe."""
-    return (attrs.Eyeglasses == 1) | (attrs.Wearing_Hat == 1) | (attrs.No_Beard == -1)
-
-
-def select_class0(attrs, drop_blurry=True):
-    """Noms des fichiers CelebA candidats pour la classe 0."""
-    m = class0_mask(attrs)
-    if drop_blurry:
-        m &= attrs.Blurry != 1
-    print(f"CelebA classe 0 : {m.sum()} images "
-          f"(lunettes {(attrs.Eyeglasses[m] == 1).sum()}, chapeau {(attrs.Wearing_Hat[m] == 1).sum()}, "
-          f"barbe {(attrs.No_Beard[m] == -1).sum()} ; une image peut cumuler)")
-    return attrs.index[m].tolist()
-
-
-def select_no_attr(attrs, n=None, seed=0, drop_blurry=True):
-    """Visages CelebA SANS lunettes / chapeau / barbe / moustache / goatee.
-
-    Sert au test anti-raccourci de source : ces images ne doivent pas être prédites en classe 0.
-    """
-    m = ~class0_mask(attrs) & (attrs.Mustache != 1) & (attrs.Goatee != 1)
-    if drop_blurry:
-        m &= attrs.Blurry != 1
-    names = attrs.index[m].to_numpy()
-    if n is not None:
-        names = np.random.default_rng(seed).choice(names, n, replace=False)
-    return list(names)
-
-
 # =============================================================================
 # Lecture / prétraitement des images
 # =============================================================================
+def find_best_crop():
+    "Recherche du crop optimal de CelebA pour correspondre à la moyenne db_train.raw"
+    db  = torch.tensor(np.load("mean_db.npy"),     dtype=torch.float32).permute(2, 0, 1)   # (3, 56, 56)
+    cel = torch.tensor(np.load("mean_celeba.npy"), dtype=torch.float32).permute(2, 0, 1)   # (3, 218, 178)
+    Hc, Wc = cel.shape[1:]
+
+    res = []                                                 # (écart, s, x, y)
+    for s in range(80, 161):
+        for y in range(0, Hc - s + 1):
+            crops = torch.stack([cel[:, y:y + s, x:x + s] for x in range(0, Wc - s + 1)])
+            small = F.interpolate(crops, size=(H, W), mode="area")      # = filtre BOX (moyenne par bloc)
+            err = (small - db).abs().mean((1, 2, 3))                     # écart absolu moyen (0-255)
+            e, x = err.min(0)
+            res.append((e.item(), s, x.item(), y))
+
+    res.sort()
+
+    e, s, x, y = res[0]
+    BEST_BOX = (x, y, x + s, y + s)
+    best = F.interpolate(cel[None, :, y:y + s, x:x + s], size=(H, W), mode="area")[0]
+
+    fig, ax = plt.subplots(1, 3, figsize=(10, 3.6))
+    ax[0].imshow(db.permute(1, 2, 0).byte());   ax[0].set_title("moyenne db")
+    ax[1].imshow(best.permute(1, 2, 0).byte()); ax[1].set_title(f"CelebA, box {BEST_BOX}")
+    ax[2].imshow((best - db).abs().mean(0), cmap="magma"); ax[2].set_title(f"|différence|, écart {e:.2f}")
+    for a in ax: a.axis("off")
+    plt.show()
+    return BEST_BOX
+
 def load_celeba_images(zip_path, filenames, crop_box=CROP_BOX, size=H, log_every=10000):
     """Lit les JPG dans le zip, crop sur le visage, réduit à size x size. Renvoie uint8 (N, size, size, 3)."""
     out = np.empty((len(filenames), size, size, C), dtype=np.uint8)
