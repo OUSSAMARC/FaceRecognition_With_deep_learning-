@@ -68,3 +68,21 @@ def grad_cam(model, x, target_class, layer):
     cam = cam - cam.amin((1, 2), keepdim=True)
     cam = cam / cam.amax((1, 2), keepdim=True).clamp_min(1e-8)
     return cam.detach().cpu().numpy(), logits.float().softmax(1).detach().cpu().numpy()
+
+def viz_mean_images(X_train, y_train):
+    """Images moyennes par classe.
+
+    X_train : (N, H, W, C) ou (N, C, H, W), en uint8 [0, 255] ou en float [0, 1].
+    """
+    y_train = np.asarray(y_train)
+    mean_images = [np.asarray(X_train[y_train == c]).mean(0, dtype=np.float64) for c in range(2)]
+    fig, axes = plt.subplots(1, 2, figsize=(6, 3))
+    for ax, img, c in zip(axes, mean_images, range(2)):
+        if img.shape[0] in (1, 3) and img.shape[-1] not in (1, 3):    # CHW -> HWC
+            img = img.transpose(1, 2, 0)
+        if img.max() > 1:                                              # [0, 255] -> [0, 1]
+            img = img / 255
+        ax.imshow(img, vmin=0, vmax=1)
+        ax.set(title=f"Classe {c} ({(y_train == c).sum()} images)", xticks=[], yticks=[])
+    plt.tight_layout()
+    plt.show()
