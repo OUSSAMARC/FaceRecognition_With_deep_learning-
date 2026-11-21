@@ -12,7 +12,24 @@ from data_utils import prep, make_train_loader
 
 @torch.no_grad()
 def predict(model, X, data, bs=512):
-    """Probabilité de la classe 1 pour chaque image de X."""
+    """Calcule la probabilité de la classe 1 pour chaque image.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Modèle (``Wrapped``) déjà sur ``data.device`` ; passé en mode eval.
+    X : torch.Tensor, shape (N, C, H, W), dtype uint8
+        Images à prédire (ex. ``data.Xval``).
+    data : SimpleNamespace
+        Sortie de :func:`data_utils.make_data` (utilise ``device`` et ``amp``).
+    bs : int, default 512
+        Taille des tranches envoyées au modèle.
+
+    Returns
+    -------
+    np.ndarray, shape (N,)
+        Probabilité softmax de la classe 1.
+    """
     model.eval()
     out = []
     for i in range(0, len(X), bs):
@@ -23,6 +40,23 @@ def predict(model, X, data, bs=512):
 
 
 def compute_metrics(y, p, thr=0.5):
+    """Calcule les métriques de classification binaire.
+
+    Parameters
+    ----------
+    y : array-like of int, shape (N,)
+        Labels vrais (0 ou 1).
+    p : np.ndarray, shape (N,)
+        Probabilités prédites de la classe 1.
+    thr : float, default 0.5
+        Seuil de décision : classe 1 si ``p >= thr``.
+
+    Returns
+    -------
+    dict
+        ``acc``, ``bal_acc``, ``f1`` (classe 1), ``auc`` (calculée sur ``p``, indépendante du seuil),
+        ``tpr`` (rappel de la classe 1) et ``tnr`` (rappel de la classe 0).
+    """
     pred = (p >= thr).astype(int)
 
     tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
@@ -38,23 +72,87 @@ def compute_metrics(y, p, thr=0.5):
 
 
 def ckpt_path(name, save_dir="."):
-    """Chemin du meilleur checkpoint d'un modèle à partir de son nom."""
+    """Construit le chemin du meilleur checkpoint d'un modèle.
+
+    Parameters
+    ----------
+    name : str
+        Nom du modèle (ex. ``"ResNet18 (ImageNet)"``).
+    save_dir : str, default "."
+        Dossier de sauvegarde.
+
+    Returns
+    -------
+    str
+        ``<save_dir>/best_<nom>.pt``, les caractères non alphanumériques du nom remplacés par ``_``.
+    """
     return f"{save_dir}/best_" + "".join(c if c.isalnum() else "_" for c in name) + ".pt"
 
 
 def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0.05,
                 warmup=0.1, smoothing=0.0, clip=None, augment=False, aug_classes=None, class_weights=False,
                 weighted_sampler=False, num_workers=8, monitor="bal_acc", save_dir=".", save_weights=False):
-    """Entraîne build() (un Wrapped), valide à chaque epoch, garde le meilleur checkpoint.
+    """Entraîne un modèle, le valide à chaque epoch et garde le meilleur checkpoint.
 
-    - AdamW, sans weight decay sur biais / normalisations / embeddings ViT
-    - warmup linéaire (fraction `warmup` des steps) puis décroissance cosine
-    - mixed precision sur GPU, early stopping sur `monitor`
-    - batchs fournis par un DataLoader (num_workers processus CPU) ; augment=True -> data.train_transform
-      appliquée image par image ; weighted_sampler=True -> WeightedRandomSampler (classes équilibrées)
-    - save_weights=True : meilleur checkpoint écrit sur disque (best_<nom>.pt), sinon rien n'est écrit
-    - dans tous les cas, modèle et poids sont supprimés de la RAM / VRAM à la fin ;
-      seuls les résultats (métriques, prédictions val, historique) sont renvoyés
+    Parameters
+    ----------
+    name : str
+        Nom du modèle (affichage et nom du checkpoint).
+    build : callable
+        Fonction sans argument qui renvoie un nouveau modèle (``Wrapped``).
+    data : SimpleNamespace
+        Sortie de :func:`data_utils.make_data`.
+    lr : float
+        Learning rate maximal (atteint à la fin du warmup).
+    batch : int, default 256
+        Taille des batchs.
+    epochs : int, default 15
+        Nombre maximal d'epochs.
+    patience : int, optional
+        Early stopping : arrêt après ``patience`` epochs sans amélioration de ``monitor``.
+        ``None`` : pas d'early stopping.
+    wd : float, default 0.05
+        Weight decay d'AdamW (non appliqué aux biais, normalisations et embeddings ViT).
+    warmup : float, default 0.1
+        Fraction des steps en warmup linéaire, suivie d'une décroissance cosine.
+    smoothing : float, default 0.0
+        Label smoothing de la cross-entropy.
+    clip : float, optional
+        Norme maximale des gradients. ``None`` : pas de clipping.
+    augment : bool, default False
+        Applique ``data.train_transform`` aux images du train.
+    aug_classes : iterable of int, optional
+        Labels à augmenter (ex. ``[0]``). ``None`` : toutes les classes.
+    class_weights : bool, default False
+        Pondère la cross-entropy par ``data.class_w``.
+    weighted_sampler : bool, default False
+        Utilise un ``WeightedRandomSampler`` (batchs équilibrés en moyenne).
+        À ne pas combiner avec ``class_weights`` (double correction).
+    num_workers : int, default 8
+        Nombre de workers du DataLoader.
+    monitor : str, default "bal_acc"
+        Métrique de validation (clé de :func:`compute_metrics`) qui définit le meilleur checkpoint.
+    save_dir : str, default "."
+        Dossier du checkpoint.
+    save_weights : bool, default False
+        Si True, écrit le meilleur checkpoint sur disque (voir :func:`ckpt_path`).
+
+    Returns
+    -------
+    dict
+        - ``metrics`` : métriques de validation du meilleur checkpoint
+        - ``p_val`` : probabilités de validation du meilleur checkpoint
+        - ``epoch`` : epoch du meilleur checkpoint
+        - ``file`` : chemin du checkpoint, ou ``None``
+        - ``hist`` : ``pd.DataFrame`` des métriques par epoch
+        - ``params`` : nombre de paramètres
+        - ``time`` : durée totale en secondes
+
+    Notes
+    -----
+    - Optimiseur AdamW, mixed precision sur GPU.
+    - Les workers du DataLoader sont arrêtés même en cas d'erreur ou d'interruption.
+    - Le modèle et ses poids sont supprimés de la RAM / VRAM à la fin ; seuls les résultats sont renvoyés.
     """
     torch.manual_seed(data.seed)
     model = build().to(data.device).to(memory_format=torch.channels_last)
@@ -137,9 +235,20 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
 def shutdown_loader(loader):
     """Arrête les workers (persistants) d'un DataLoader.
 
-    Un loader arrêté ne tente plus rien dans son __del__ : s'il est hérité par les workers
+    Parameters
+    ----------
+    loader : torch.utils.data.DataLoader
+        Loader dont les workers doivent être arrêtés. Sans effet s'il n'a pas de workers actifs.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Un loader arrêté ne tente plus rien dans son ``__del__`` : s'il est hérité par les workers
     d'un futur DataLoader (fork), il n'y provoque plus d'erreur.
-    `_iterator` / `_shutdown_workers` sont internes à PyTorch (stables, mais pas officiels).
+    ``_iterator`` et ``_shutdown_workers`` sont internes à PyTorch (stables, mais pas officiels).
     """
     it = getattr(loader, "_iterator", None)
     if it is not None and hasattr(it, "_shutdown_workers"):
@@ -147,12 +256,37 @@ def shutdown_loader(loader):
 
 
 def free_memory():
-    """Force le garbage collector et rend au GPU la mémoire CUDA en cache."""
+    """Libère la mémoire inutilisée.
+
+    Lance le garbage collector Python puis, si un GPU est disponible, rend au GPU
+    la mémoire CUDA gardée en cache par PyTorch.
+
+    Returns
+    -------
+    None
+    """
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
 
 def train_all(models, data, **common_kw):
-    """models : {nom: (build, kw)}. common_kw s'applique à tous, kw propre au modèle prioritaire."""
+    """Entraîne successivement plusieurs modèles.
+
+    Parameters
+    ----------
+    models : dict
+        ``{nom: (build, kw)}`` : ``build`` renvoie un nouveau modèle, ``kw`` est un dict
+        d'arguments propres à ce modèle pour :func:`train_model`.
+    data : SimpleNamespace
+        Sortie de :func:`data_utils.make_data`.
+    **common_kw
+        Arguments de :func:`train_model` communs à tous les modèles.
+        En cas de conflit, ``kw`` (propre au modèle) est prioritaire.
+
+    Returns
+    -------
+    dict
+        ``{nom: résultat de train_model}``.
+    """
     return {name: train_model(name, build, data, **{**common_kw, **kw}) for name, (build, kw) in models.items()}

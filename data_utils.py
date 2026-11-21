@@ -15,7 +15,24 @@ from torchvision.transforms import v2
 # Dataset / DataLoader
 # =============================================================================
 class ImageDataset(Dataset):
-    """Images uint8 (N, H, W, C) en numpy (ou memmap) -> (tenseur uint8 CHW, label), transform par image."""
+    """Dataset d'images uint8 stockées en numpy, avec augmentation optionnelle par classe.
+
+    Parameters
+    ----------
+    X : np.ndarray or np.memmap, shape (N, H, W, C), dtype uint8
+        Images au format HWC, lues une par une (compatible memmap).
+    y : array-like of int, shape (N,)
+        Labels des images.
+    transform : callable, optional
+        Transformation appliquée à un tenseur uint8 (C, H, W) et renvoyant un tenseur
+        uint8 de même forme (ex. ``torchvision.transforms.v2.Compose``). ``None`` : aucune.
+    aug_classes : iterable of int, optional
+        Labels dont les images reçoivent ``transform``. ``None`` : toutes les classes.
+
+    Notes
+    -----
+    ``__getitem__(i)`` renvoie ``(x, y)`` avec ``x`` un tenseur uint8 (C, H, W) et ``y`` un int64.
+    """
 
     def __init__(self, X, y, transform=None, aug_classes=None):
         self.X, self.y, self.transform = X, np.asarray(y, dtype=np.int64), transform
@@ -34,14 +51,38 @@ class ImageDataset(Dataset):
 
 def make_train_loader(data, batch, augment=False, aug_classes=None, weighted_sampler=False, seed=0,
                       num_workers=8):
-    """DataLoader du training set.
+    """Construit le DataLoader du training set.
 
-    - augment=True : data.train_transform appliquée à chaque image (dans les workers, sur CPU)
-    - aug_classes : labels à augmenter (ex. [0]) ; None = toutes les classes
-    - weighted_sampler=False : RandomSampler (chaque image vue une fois par epoch, ordre aléatoire)
-    - weighted_sampler=True  : WeightedRandomSampler, tirage AVEC remise, probabilité d'une image
-      ∝ 1 / effectif de sa classe -> batchs équilibrés en moyenne ; une epoch = len(Xtr) tirages
-    drop_last=True : évite un dernier batch de 1 image (BatchNorm).
+    Parameters
+    ----------
+    data : SimpleNamespace
+        Sortie de :func:`make_data` (utilise ``Xtr``, ``ytr``, ``train_transform``,
+        ``class_w`` et ``device``).
+    batch : int
+        Taille des batchs.
+    augment : bool, default False
+        Si True, ``data.train_transform`` est appliquée image par image dans les workers (CPU).
+    aug_classes : iterable of int, optional
+        Labels à augmenter (ex. ``[0]``). ``None`` : toutes les classes.
+    weighted_sampler : bool, default False
+        False : ``RandomSampler``, chaque image vue une fois par epoch dans un ordre aléatoire.
+        True : ``WeightedRandomSampler``, tirage avec remise, probabilité d'une image
+        proportionnelle à 1 / effectif de sa classe (batchs équilibrés en moyenne).
+    seed : int, default 0
+        Graine du générateur utilisé par le sampler et les workers.
+    num_workers : int, default 8
+        Nombre de processus CPU qui chargent et augmentent les images.
+
+    Returns
+    -------
+    torch.utils.data.DataLoader
+        Fournit des batchs ``(xb, yb)`` : ``xb`` uint8 (B, C, H, W), ``yb`` int64 (B,).
+
+    Notes
+    -----
+    - ``drop_last=True`` évite un dernier batch d'une seule image (BatchNorm).
+    - Avec ``weighted_sampler=True``, une epoch compte ``len(Xtr)`` tirages.
+    - Workers persistants entre epochs ; ``pin_memory`` activé sur GPU.
     """
     g = torch.Generator().manual_seed(seed)
     ds = ImageDataset(data.Xtr, data.ytr, data.train_transform if augment else None, aug_classes)
@@ -59,12 +100,37 @@ def make_train_loader(data, batch, augment=False, aug_classes=None, weighted_sam
 # Préparation des données
 # =============================================================================
 def make_data(X_tr, y_tr, X_val, y_val, seed=0, n_stats=5000, train_transform=None):
-    """Regroupe les données et les infos communes à tous les modèles.
+    """Regroupe les données et les informations communes à tous les modèles.
 
-    - X_tr reste un tableau numpy (N, H, W, C) uint8 sur CPU : lu image par image par le DataLoader
-    - X_val est converti en tenseur uint8 NCHW sur CPU (évalué par tranches dans predict)
-    - stats de normalisation du dataset (sur n_stats images du train) et poids de classe
-    - train_transform : augmentation utilisée quand augment=True (par défaut default_augment())
+    Parameters
+    ----------
+    X_tr : np.ndarray, shape (N, H, W, C), dtype uint8
+        Images d'entraînement, laissées en numpy sur CPU (lues image par image par le DataLoader).
+    y_tr : array-like of int, shape (N,)
+        Labels d'entraînement (0 ou 1).
+    X_val : np.ndarray, shape (M, H, W, C), dtype uint8
+        Images de validation.
+    y_val : array-like of int, shape (M,)
+        Labels de validation.
+    seed : int, default 0
+        Graine (tirage des images pour les statistiques, sampler, initialisation des modèles).
+    n_stats : int, default 5000
+        Nombre d'images du train utilisées pour calculer moyenne et écart-type par canal.
+    train_transform : callable, optional
+        Augmentation utilisée quand ``augment=True`` dans :func:`training.train_model`.
+        ``None`` : aucune augmentation, même avec ``augment=True``.
+
+    Returns
+    -------
+    SimpleNamespace
+        Attributs :
+
+        - ``device`` (torch.device), ``amp`` (bool, mixed precision si GPU), ``store`` (CPU), ``seed``
+        - ``Xtr`` (numpy, inchangé), ``ytr`` (np.ndarray int64)
+        - ``Xval`` (tenseur uint8 (M, C, H, W) sur CPU), ``y_val`` (np.ndarray)
+        - ``stats`` : ``(mean, std)`` par canal, dans [0, 1]
+        - ``class_w`` : tenseur (2,) ``n / (2 * effectif)`` sur ``device``
+        - ``train_transform``
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     rng = np.random.default_rng(seed)
@@ -90,7 +156,20 @@ def make_data(X_tr, y_tr, X_val, y_val, seed=0, n_stats=5000, train_transform=No
 
 
 def prep(xb, data):
-    """Batch uint8 NCHW (CPU ou GPU) -> float [0, 1] sur le device, format channels_last."""
+    """Prépare un batch pour le modèle.
+
+    Parameters
+    ----------
+    xb : torch.Tensor, shape (B, C, H, W), dtype uint8
+        Batch d'images, sur CPU ou GPU.
+    data : SimpleNamespace
+        Sortie de :func:`make_data` (utilise ``device``).
+
+    Returns
+    -------
+    torch.Tensor, shape (B, C, H, W), dtype float32
+        Batch sur ``data.device``, valeurs dans [0, 1], format mémoire ``channels_last``.
+    """
     x = xb.to(data.device, non_blocking=True).float().div_(255)
     return x.contiguous(memory_format=torch.channels_last)
 
@@ -99,7 +178,29 @@ def prep(xb, data):
 # Équilibrage du training set par undersampling
 # =============================================================================
 def balance_tr_val_set_by_undersampling(X_tr, y_tr, title="", seed = 0):
-    """Équilibrage du training set par undersampling de la classe majoritaire.
+    """Équilibre le training set par undersampling de la classe 1.
+
+    Parameters
+    ----------
+    X_tr : np.ndarray, shape (N, H, W, C)
+        Images.
+    y_tr : np.ndarray of int, shape (N,)
+        Labels (0 ou 1).
+    title : str, default ""
+        Préfixe des messages affichés.
+    seed : int, default 0
+        Graine du tirage aléatoire.
+
+    Returns
+    -------
+    X_tr : np.ndarray
+        Images équilibrées et mélangées : toutes celles de classe 0, autant de classe 1 tirées au hasard.
+    y_tr : np.ndarray
+        Labels correspondants.
+
+    Notes
+    -----
+    Suppose que la classe 0 est la minoritaire (le nombre d'images gardées est l'effectif de la classe 0).
     """
     rng = np.random.default_rng(seed)
 

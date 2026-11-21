@@ -7,7 +7,26 @@ from sklearn.metrics import roc_curve, confusion_matrix
 
 
 def show_results(results, data, monitor="bal_acc", csv_filename="results_préliminaire.csv"):
-    """Tableau récapitulatif + loss / métrique val / ROC + matrices de confusion (seuil 0.5)."""
+    """Affiche et sauvegarde le bilan d'un ou plusieurs entraînements.
+
+    Affiche un tableau récapitulatif, les courbes de loss, de la métrique de validation
+    et ROC, puis une matrice de confusion par modèle (seuil 0.5).
+
+    Parameters
+    ----------
+    results : dict
+        ``{nom: résultat de training.train_model}`` (sortie de :func:`training.train_all`).
+    data : SimpleNamespace
+        Sortie de :func:`data_utils.make_data` (utilise ``y_val``).
+    monitor : str, default "bal_acc"
+        Métrique utilisée pour trier le tableau et tracer la courbe de validation.
+    csv_filename : str, default "results_préliminaire.csv"
+        Fichier où le tableau récapitulatif (arrondi à 4 décimales) est écrit.
+
+    Returns
+    -------
+    None
+    """
     from IPython.display import display
 
     df = pd.DataFrame([{"modèle": k, **v["metrics"], "best_epoch": v["epoch"],
@@ -45,11 +64,25 @@ def show_results(results, data, monitor="bal_acc", csv_filename="results_prélim
 
 
 def grad_cam(model, x, target_class, layer):
-    """Carte Grad-CAM (B, H, W) normalisée dans [0, 1], à la résolution de x.
+    """Calcule les cartes Grad-CAM d'un batch d'images.
 
-    model : un Wrapped en mode eval ; x : float [0, 1] (sortie de prep) ;
-    layer : nom du module dans model.net (ex. "layer4" pour un ResNet).
-    Renvoie (cams, probas softmax (B, n_classes)).
+    Parameters
+    ----------
+    model : models.Wrapped
+        Modèle en mode eval.
+    x : torch.Tensor, shape (B, C, H, W)
+        Images float dans [0, 1] (sortie de :func:`data_utils.prep`).
+    target_class : int
+        Classe dont on explique le score.
+    layer : str
+        Nom du module de ``model.net`` dont on prend les activations (ex. ``"layer4"`` pour un ResNet).
+
+    Returns
+    -------
+    cams : np.ndarray, shape (B, H, W)
+        Cartes Grad-CAM à la résolution de ``x``, normalisées dans [0, 1] image par image.
+    probs : np.ndarray, shape (B, n_classes)
+        Probabilités softmax du modèle.
     """
     store = {}
     hook = dict(model.net.named_modules())[layer].register_forward_hook(
@@ -70,9 +103,18 @@ def grad_cam(model, x, target_class, layer):
     return cam.detach().cpu().numpy(), logits.float().softmax(1).detach().cpu().numpy()
 
 def viz_mean_images(X_train, y_train):
-    """Images moyennes par classe.
+    """Affiche l'image moyenne de chaque classe (0 et 1).
 
-    X_train : (N, H, W, C) ou (N, C, H, W), en uint8 [0, 255] ou en float [0, 1].
+    Parameters
+    ----------
+    X_train : np.ndarray, shape (N, H, W, C) or (N, C, H, W)
+        Images, en uint8 [0, 255] ou en float [0, 1] (memmap accepté).
+    y_train : array-like of int, shape (N,)
+        Labels (0 ou 1).
+
+    Returns
+    -------
+    None
     """
     y_train = np.asarray(y_train)
     mean_images = [np.asarray(X_train[y_train == c]).mean(0, dtype=np.float64) for c in range(2)]
