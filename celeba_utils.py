@@ -13,7 +13,7 @@ H, W, C = 56, 56, 3
 ZIP_DIR = "img_align_celeba/"
 # (gauche, haut, droite, bas) dans l'image 178x218. Calibré en alignant le visage moyen CelebA
 # sur celui de db_train.raw : carré de 112 px = exactement 2x56 (le dataset semble issu de CelebA).
-CROP_BOX = (32, 75, 145, 188) # (33, 76, 145, 188)
+CROP_BOX = (32, 75, 145, 188)  # (33, 76, 145, 188)
 
 
 # =============================================================================
@@ -55,16 +55,24 @@ def find_best_crop():
     -----
     Lit ``mean_db.npy`` (56, 56, 3) et ``mean_celeba.npy`` (218, 178, 3) dans le dossier courant.
     """
-    db  = torch.tensor(np.load("mean_db.npy"),     dtype=torch.float32).permute(2, 0, 1)   # (3, 56, 56)
-    cel = torch.tensor(np.load("mean_celeba.npy"), dtype=torch.float32).permute(2, 0, 1)   # (3, 218, 178)
+    db = torch.tensor(np.load("mean_db.npy"), dtype=torch.float32).permute(
+        2, 0, 1
+    )  # (3, 56, 56)
+    cel = torch.tensor(np.load("mean_celeba.npy"), dtype=torch.float32).permute(
+        2, 0, 1
+    )  # (3, 218, 178)
     Hc, Wc = cel.shape[1:]
 
-    res = []                                                 # (écart, s, x, y)
+    res = []  # (écart, s, x, y)
     for s in range(80, 161):
         for y in range(0, Hc - s + 1):
-            crops = torch.stack([cel[:, y:y + s, x:x + s] for x in range(0, Wc - s + 1)])
-            small = F.interpolate(crops, size=(H, W), mode="area")      # = filtre BOX (moyenne par bloc)
-            err = (small - db).abs().mean((1, 2, 3))                     # écart absolu moyen (0-255)
+            crops = torch.stack(
+                [cel[:, y : y + s, x : x + s] for x in range(0, Wc - s + 1)]
+            )
+            small = F.interpolate(
+                crops, size=(H, W), mode="area"
+            )  # = filtre BOX (moyenne par bloc)
+            err = (small - db).abs().mean((1, 2, 3))  # écart absolu moyen (0-255)
             e, x = err.min(0)
             res.append((e.item(), s, x.item(), y))
 
@@ -72,15 +80,22 @@ def find_best_crop():
 
     e, s, x, y = res[0]
     BEST_BOX = (x, y, x + s, y + s)
-    best = F.interpolate(cel[None, :, y:y + s, x:x + s], size=(H, W), mode="area")[0]
+    best = F.interpolate(cel[None, :, y : y + s, x : x + s], size=(H, W), mode="area")[
+        0
+    ]
 
     fig, ax = plt.subplots(1, 3, figsize=(10, 3.6))
-    ax[0].imshow(db.permute(1, 2, 0).byte());   ax[0].set_title("moyenne db")
-    ax[1].imshow(best.permute(1, 2, 0).byte()); ax[1].set_title(f"CelebA, box {BEST_BOX}")
-    ax[2].imshow((best - db).abs().mean(0), cmap="magma"); ax[2].set_title(f"|différence|, écart {e:.2f}")
-    for a in ax: a.axis("off")
+    ax[0].imshow(db.permute(1, 2, 0).byte())
+    ax[0].set_title("moyenne db")
+    ax[1].imshow(best.permute(1, 2, 0).byte())
+    ax[1].set_title(f"CelebA, box {BEST_BOX}")
+    ax[2].imshow((best - db).abs().mean(0), cmap="magma")
+    ax[2].set_title(f"|différence|, écart {e:.2f}")
+    for a in ax:
+        a.axis("off")
     plt.show()
     return BEST_BOX
+
 
 def load_celeba_images(zip_path, filenames, crop_box=CROP_BOX, size=H, log_every=10000):
     """Lit des images CelebA dans le zip et les met au format des images db.
@@ -109,7 +124,11 @@ def load_celeba_images(zip_path, filenames, crop_box=CROP_BOX, size=H, log_every
         for i, fn in enumerate(filenames):
             with Image.open(io.BytesIO(zf.read(ZIP_DIR + fn))) as im:
                 # il apparait que le crop est plus précis avec NEAREST qu'avec BILINEAR
-                out[i] = np.asarray(im.convert("RGB").crop(crop_box).resize((size, size), Image.Resampling.NEAREST))
+                out[i] = np.asarray(
+                    im.convert("RGB")
+                    .crop(crop_box)
+                    .resize((size, size), Image.Resampling.NEAREST)
+                )
             if log_every and (i + 1) % log_every == 0:
                 print(f"  {i + 1}/{len(filenames)} images ({time.time() - t0:.0f}s)")
     return out
@@ -188,8 +207,10 @@ def _signature(X, device, bs=8192):
     """
     feats = []
     for i in range(0, len(X), bs):
-        x = torch.from_numpy(np.ascontiguousarray(X[i:i + bs])).to(device).float()
-        g = (x * torch.tensor([0.299, 0.587, 0.114], device=device)).sum(-1, keepdim=True)  # (B, H, W, 1)
+        x = torch.from_numpy(np.ascontiguousarray(X[i : i + bs])).to(device).float()
+        g = (x * torch.tensor([0.299, 0.587, 0.114], device=device)).sum(
+            -1, keepdim=True
+        )  # (B, H, W, 1)
         g = F.adaptive_avg_pool2d(g.permute(0, 3, 1, 2), 14).flatten(1)
         g = g - g.mean(1, keepdim=True)
         feats.append(F.normalize(g, dim=1))
@@ -225,16 +246,27 @@ def nearest_distance(X_new, X_ref, bs=4096):
     new = _signature(X_new, device)
     dist, idx = [], []
     for i in range(0, len(new), bs):
-        sim = new[i:i + bs] @ ref.T
+        sim = new[i : i + bs] @ ref.T
         s, j = sim.max(1)
         dist.append((1 - s).cpu())
         idx.append(j.cpu())
     return torch.cat(dist).numpy(), torch.cat(idx).numpy()
 
+
 # =============================================================================
 # Affichage des correspondances
 # =============================================================================
-def show_matches(match, X_db, X_celeba, celeba_names, set_name="train", pix_min=20, pix_max = 50, n=10, seed=0):
+def show_matches(
+    match,
+    X_db,
+    X_celeba,
+    celeba_names,
+    set_name="train",
+    pix_min=20,
+    pix_max=50,
+    n=10,
+    seed=0,
+):
     """Affiche des paires (image db, voisin CelebA) dont l'écart pixel est dans une plage donnée.
 
     Parameters
@@ -267,7 +299,9 @@ def show_matches(match, X_db, X_celeba, celeba_names, set_name="train", pix_min=
     if len(sub) == 0:
         return
     sub = sub.sample(min(n, len(sub)), random_state=seed).sort_values("pix")
-    pos = pd.Index(celeba_names).get_indexer(sub.celeba)       # nom CelebA -> position dans X_celeba
+    pos = pd.Index(celeba_names).get_indexer(
+        sub.celeba
+    )  # nom CelebA -> position dans X_celeba
 
     fig, ax = plt.subplots(2, len(sub), figsize=(2 * len(sub), 4.6), squeeze=False)
     for k, (r, p) in enumerate(zip(sub.itertuples(), pos)):
@@ -277,6 +311,8 @@ def show_matches(match, X_db, X_celeba, celeba_names, set_name="train", pix_min=
         ax[1, k].set_title(f"{r.celeba}\npix = {r.pix:.1f}", fontsize=8)
     for a in ax.flat:
         a.axis("off")
-    fig.suptitle(f"{set_name} : correspondances avec pix > {pix_min} (haut : db, bas : CelebA)")
+    fig.suptitle(
+        f"{set_name} : correspondances avec pix > {pix_min} (haut : db, bas : CelebA)"
+    )
     plt.tight_layout()
     plt.show()

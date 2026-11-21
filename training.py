@@ -5,7 +5,13 @@ import time
 import pandas as pd
 import torch
 import torch.nn as nn
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, roc_auc_score, confusion_matrix
+from sklearn.metrics import (
+    accuracy_score,
+    balanced_accuracy_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix,
+)
 
 from data_utils import prep, make_train_loader
 
@@ -34,7 +40,7 @@ def predict(model, X, data, bs=512):
     out = []
     for i in range(0, len(X), bs):
         with torch.autocast(data.device.type, enabled=data.amp):
-            logits = model(prep(X[i:i + bs], data))
+            logits = model(prep(X[i : i + bs], data))
         out.append(logits.float().softmax(1)[:, 1].cpu())
     return torch.cat(out).numpy()
 
@@ -86,12 +92,32 @@ def ckpt_path(name, save_dir="."):
     str
         ``<save_dir>/best_<nom>.pt``, les caractères non alphanumériques du nom remplacés par ``_``.
     """
-    return f"{save_dir}/best_" + "".join(c if c.isalnum() else "_" for c in name) + ".pt"
+    return (
+        f"{save_dir}/best_" + "".join(c if c.isalnum() else "_" for c in name) + ".pt"
+    )
 
 
-def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0.05,
-                warmup=0.1, smoothing=0.0, clip=None, augment=False, aug_classes=None, class_weights=False,
-                weighted_sampler=False, num_workers=8, monitor="bal_acc", save_dir=".", save_weights=False):
+def train_model(
+    name,
+    build,
+    data,
+    lr,
+    batch=256,
+    epochs=15,
+    patience=None,
+    wd=0.05,
+    warmup=0.1,
+    smoothing=0.0,
+    clip=None,
+    augment=False,
+    aug_classes=None,
+    class_weights=False,
+    weighted_sampler=False,
+    num_workers=8,
+    monitor="bal_acc",
+    save_dir=".",
+    save_weights=False,
+):
     """Entraîne un modèle, le valide à chaque epoch et garde le meilleur checkpoint.
 
     Parameters
@@ -161,23 +187,46 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
 
     decay, no_decay = [], []
     for pname, p in model.named_parameters():
-        skip = p.ndim <= 1 or any(k in pname for k in ("pos_emb", "cls_token", "class_token"))
+        skip = p.ndim <= 1 or any(
+            k in pname for k in ("pos_emb", "cls_token", "class_token")
+        )
         (no_decay if skip else decay).append(p)
-    opt = torch.optim.AdamW([{"params": decay, "weight_decay": wd},
-                             {"params": no_decay, "weight_decay": 0.0}], lr=lr)
+    opt = torch.optim.AdamW(
+        [
+            {"params": decay, "weight_decay": wd},
+            {"params": no_decay, "weight_decay": 0.0},
+        ],
+        lr=lr,
+    )
 
-    gc.collect()                            # détruit les anciens loaders AVANT le fork des workers
-    loader = make_train_loader(data, batch, augment=augment, aug_classes=aug_classes,
-                               weighted_sampler=weighted_sampler,
-                               seed=data.seed, num_workers=num_workers)
-    steps = len(loader)                     # = len(Xtr) // batch (drop_last)
+    gc.collect()  # détruit les anciens loaders AVANT le fork des workers
+    loader = make_train_loader(
+        data,
+        batch,
+        augment=augment,
+        aug_classes=aug_classes,
+        weighted_sampler=weighted_sampler,
+        seed=data.seed,
+        num_workers=num_workers,
+    )
+    steps = len(loader)  # = len(Xtr) // batch (drop_last)
     total, warm = epochs * steps, max(1, int(warmup * epochs * steps))
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: (s + 1) / warm if s < warm
-        else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, total - warm))))
-    crit = nn.CrossEntropyLoss(weight=data.class_w if class_weights else None, label_smoothing=smoothing)
-    scaler = (torch.amp.GradScaler("cuda", enabled=data.amp) if hasattr(torch.amp, "GradScaler")
-              else torch.cuda.amp.GradScaler(enabled=data.amp))
+        opt,
+        lambda s: (
+            (s + 1) / warm
+            if s < warm
+            else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, total - warm)))
+        ),
+    )
+    crit = nn.CrossEntropyLoss(
+        weight=data.class_w if class_weights else None, label_smoothing=smoothing
+    )
+    scaler = (
+        torch.amp.GradScaler("cuda", enabled=data.amp)
+        if hasattr(torch.amp, "GradScaler")
+        else torch.cuda.amp.GradScaler(enabled=data.amp)
+    )
 
     hist, best, bad, t_start = [], None, 0, time.time()
     try:
@@ -186,7 +235,9 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
             t0, tot = time.time(), torch.zeros((), device=data.device)
             for xb, yb in loader:
                 with torch.autocast(data.device.type, enabled=data.amp):
-                    loss = crit(model(prep(xb, data)), yb.to(data.device, non_blocking=True))
+                    loss = crit(
+                        model(prep(xb, data)), yb.to(data.device, non_blocking=True)
+                    )
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 if clip:
@@ -201,20 +252,31 @@ def train_model(name, build, data, lr, batch=256, epochs=15, patience=None, wd=0
             m = compute_metrics(data.y_val, p_val)
             hist.append({"epoch": ep, "train_loss": (tot / steps).item(), **m})
             improved = best is None or m[monitor] > best["metrics"][monitor]
-            print(f"  ep {ep:2d} | loss {hist[-1]['train_loss']:.4f} | "
-                  + " ".join(f"{k} {v:.4f}" for k, v in m.items())
-                  + f" | {time.time() - t0:.0f}s {'*' if improved else ''}")
+            print(
+                f"  ep {ep:2d} | loss {hist[-1]['train_loss']:.4f} | "
+                + " ".join(f"{k} {v:.4f}" for k, v in m.items())
+                + f" | {time.time() - t0:.0f}s {'*' if improved else ''}"
+            )
             if improved:
                 bad = 0
-                best = {"metrics": m, "p_val": p_val, "epoch": ep,
-                        "state": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}}
+                best = {
+                    "metrics": m,
+                    "p_val": p_val,
+                    "epoch": ep,
+                    "state": {
+                        k: v.detach().cpu().clone()
+                        for k, v in model.state_dict().items()
+                    },
+                }
             else:
                 bad += 1
                 if patience and bad >= patience:
-                    print(f"  early stopping (pas d'amélioration de {monitor} depuis {patience} epochs)")
+                    print(
+                        f"  early stopping (pas d'amélioration de {monitor} depuis {patience} epochs)"
+                    )
                     break
     finally:
-        shutdown_loader(loader)             # arrête les workers, même après Ctrl+C ou une erreur
+        shutdown_loader(loader)  # arrête les workers, même après Ctrl+C ou une erreur
 
     # --- sauvegarde (optionnelle) des poids, puis libération RAM / VRAM ---
     state = best.pop("state")
@@ -289,4 +351,7 @@ def train_all(models, data, **common_kw):
     dict
         ``{nom: résultat de train_model}``.
     """
-    return {name: train_model(name, build, data, **{**common_kw, **kw}) for name, (build, kw) in models.items()}
+    return {
+        name: train_model(name, build, data, **{**common_kw, **kw})
+        for name, (build, kw) in models.items()
+    }
