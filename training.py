@@ -5,6 +5,7 @@ import time
 import pandas as pd
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -97,6 +98,45 @@ def ckpt_path(name, save_dir="."):
     )
 
 
+class FocalLoss(nn.Module):
+    """Focal loss multi-classes (Lin et al., 2017).
+
+    Parameters
+    ----------
+    gamma : float, default 2.0
+        Exposant du facteur ``(1 - p_t)^gamma`` qui atténue les exemples faciles.
+        0 : cross-entropy classique.
+    weight : torch.Tensor, shape (n_classes,), optional
+        Poids ``alpha`` par classe (ex. ``data.class_w``). ``None`` : pas de pondération.
+    """
+
+    def __init__(self, gamma=2.0, weight=None):
+        super().__init__()
+        self.gamma, self.weight = gamma, weight
+
+    def forward(self, logits, target):
+        """Calcule la focal loss moyenne du batch.
+
+        Parameters
+        ----------
+        logits : torch.Tensor, shape (B, n_classes)
+            Sorties du modèle.
+        target : torch.Tensor, shape (B,), dtype int64
+            Labels vrais.
+
+        Returns
+        -------
+        torch.Tensor
+            Loss scalaire (moyenne pondérée par ``weight`` si fourni, comme ``nn.CrossEntropyLoss``).
+        """
+        logp_t = F.log_softmax(logits.float(), dim=1).gather(1, target[:, None]).squeeze(1)
+        loss = -((1 - logp_t.exp()) ** self.gamma) * logp_t
+        if self.weight is None:
+            return loss.mean()
+        w = self.weight[target]
+        return (w * loss).sum() / w.sum()
+
+
 def train_model(
     name,
     build,
@@ -112,6 +152,7 @@ def train_model(
     augment=False,
     aug_classes=None,
     class_weights=False,
+    focal_gamma=None,
     weighted_sampler=False,
     num_workers=8,
     monitor="bal_acc",
@@ -151,6 +192,9 @@ def train_model(
         Labels à augmenter (ex. ``[0]``). ``None`` : toutes les classes.
     class_weights : bool, default False
         Pondère la cross-entropy par ``data.class_w``.
+    focal_gamma : float, optional
+        Si fourni, utilise une focal loss de paramètre ``focal_gamma`` au lieu de la cross-entropy
+        (``class_weights`` sert alors de poids alpha ; ``smoothing`` est ignoré). ``None`` : cross-entropy.
     weighted_sampler : bool, default False
         Utilise un ``WeightedRandomSampler`` (batchs équilibrés en moyenne).
         À ne pas combiner avec ``class_weights`` (double correction).
@@ -219,9 +263,11 @@ def train_model(
             else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, total - warm)))
         ),
     )
-    crit = nn.CrossEntropyLoss(
-        weight=data.class_w if class_weights else None, label_smoothing=smoothing
-    )
+    weight = data.class_w if class_weights else None
+    if focal_gamma is not None:
+        crit = FocalLoss(gamma=focal_gamma, weight=weight)
+    else:
+        crit = nn.CrossEntropyLoss(weight=weight, label_smoothing=smoothing)
     scaler = (
         torch.amp.GradScaler("cuda", enabled=data.amp)
         if hasattr(torch.amp, "GradScaler")

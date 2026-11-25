@@ -184,7 +184,7 @@ class SimpleCNN(nn.Module):
         return self.head(self.features(x))
 
 
-def facenet(n_classes=2, pretrained="vggface2", dropout_prob=0.6):
+def facenet(n_classes=2, pretrained="vggface2", dropout_prob=0):
     """Crée un InceptionResnetV1 (FaceNet) pré-entraîné, avec une nouvelle tête de classification.
 
     Parameters
