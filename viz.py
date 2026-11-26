@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
 from sklearn.metrics import roc_curve, confusion_matrix
+from training import compute_metrics
 
 
 def show_results(
@@ -172,3 +173,51 @@ def viz_mean_images(X_train, y_train):
         )
     plt.tight_layout()
     plt.show()
+
+def best_threshold(y, p, title="", plot=True):
+    """Cherche le seuil de décision qui maximise la balanced accuracy et compare au seuil 0.5.
+
+    Parameters
+    ----------
+    y : array-like of int, shape (N,)
+        Labels vrais (0 ou 1).
+    p : np.ndarray, shape (N,)
+        Probabilités prédites de la classe 1 (ex. ``results[name]["p_val"]``).
+    title : str, default ""
+        Titre du graphique et préfixe de l'affichage.
+    plot : bool, default True
+        Si True, trace bal_acc, TPR et TNR en fonction du seuil.
+
+    Returns
+    -------
+    best_thr : float
+        Seuil qui maximise la balanced accuracy (classe 1 si ``p >= best_thr``).
+    metrics : dict
+        Métriques de :func:`training.compute_metrics` au seuil ``best_thr``.
+    """
+
+    y = np.asarray(y)
+    fpr, tpr, thr = roc_curve(y, p)
+    fpr, tpr, thr = fpr[1:], tpr[1:], thr[1:]  # thr[0] = inf, ignoré
+    tnr = 1 - fpr
+    bal = (tpr + tnr) / 2
+    i = bal.argmax()
+    best_thr = float(thr[i])
+
+    m05, mbest = compute_metrics(y, p, 0.5), compute_metrics(y, p, best_thr)
+    fmt = lambda m: " ".join(f"{k} {v:.4f}" for k, v in m.items())
+    print(f"{title}\n  seuil 0.5    : {fmt(m05)}\n  seuil {best_thr:.4f} : {fmt(mbest)}")
+
+    if plot:
+        fig, ax = plt.subplots(figsize=(7, 4))
+        ax.plot(thr, bal, label="bal_acc", lw=2)
+        ax.plot(thr, tpr, label="TPR (rappel classe 1)", alpha=0.7)
+        ax.plot(thr, tnr, label="TNR (rappel classe 0)", alpha=0.7)
+        ax.axvline(0.5, ls="--", c="gray", label=f"0.5 : bal_acc {m05['bal_acc']:.4f}")
+        ax.axvline(best_thr, c="r", label=f"{best_thr:.4f} : bal_acc {mbest['bal_acc']:.4f}")
+        ax.set(xlabel="seuil", ylabel="score", xlim=(0, 1), title=title)
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=8)
+        plt.tight_layout()
+        plt.show()
+    return best_thr, mbest
